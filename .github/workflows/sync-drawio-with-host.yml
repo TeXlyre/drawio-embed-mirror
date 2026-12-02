@@ -7,6 +7,10 @@ on:
         description: Stable upstream release tag (blank uses latest release)
         required: false
         type: string
+      mirror_revision:
+        description: Optional positive integer for repackaging an existing upstream tag (requires drawio_ref)
+        required: false
+        type: string
   pull_request:
     branches: [main]
     paths:
@@ -42,14 +46,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_REF: ${{ inputs.drawio_ref }}
+          MIRROR_REVISION: ${{ inputs.mirror_revision }}
         run: |
           TAG="$REQUESTED_REF"
+          if [ -n "$MIRROR_REVISION" ]; then
+            [[ "$MIRROR_REVISION" =~ ^[1-9][0-9]*$ ]] && [ -n "$TAG" ] || { echo "Mirror revision requires an explicit upstream tag and a positive integer."; exit 1; }
+          fi
           if [ -z "$TAG" ]; then
             TAG="$(gh api repos/jgraph/drawio/releases/latest --jq .tag_name)"
           fi
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "DRAWIO_REF=$TAG" >> "$GITHUB_ENV"
           echo "DRAWIO_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          RELEASE_TAG="$TAG"
+          if [ -n "$MIRROR_REVISION" ]; then
+            RELEASE_TAG="$TAG-mirror.$MIRROR_REVISION"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+
+      - name: Test theme entry points
+        run: node --test scripts/redirect.test.cjs
 
       - name: Build static editor from upstream
         run: node scripts/build-from-upstream.cjs "$DRAWIO_REF"
@@ -84,18 +100,16 @@ jobs:
 
       - name: Create release zip
         run: |
-          ZIP_PATH="drawio-embed-v${DRAWIO_VERSION}.zip"
-          zip -r "$ZIP_PATH" drawio-embed
+          ZIP_PATH="drawio-embed-${RELEASE_TAG}.zip"
+          zip -q -r -9 "$ZIP_PATH" drawio-embed
+          du -sh drawio-embed "$ZIP_PATH"
           echo "ZIP_PATH=$ZIP_PATH" >> "$GITHUB_ENV"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: drawio-embed
-          include-hidden-files: true
-          path: |
-            drawio-embed
-            ${{ env.ZIP_PATH }}
+          path: ${{ env.ZIP_PATH }}
 
       - name: Configure Pages
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -117,7 +131,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v${DRAWIO_VERSION}"
+          TAG="$RELEASE_TAG"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."
           else
@@ -128,5 +142,5 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --target "$(git rev-parse HEAD)" \
               --title "Draw.io $TAG" \
-              --notes "Static Draw.io embed asset for TeXlyre. Built from jgraph/drawio $TAG."
+              --notes "Static Draw.io embed asset for TeXlyre. Built from jgraph/drawio $DRAWIO_REF."
           fi

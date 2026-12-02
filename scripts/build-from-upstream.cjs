@@ -22,17 +22,17 @@ function git(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 }
 
-function redirect(ui) {
-  const params = new URLSearchParams({ ...defaults, ui }).toString();
+function redirect(ui, withEmbedDefaults = false) {
+  const params = new URLSearchParams(withEmbedDefaults ? { ...defaults, ui } : { ui }).toString();
   return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>drawio-embed</title><script>' +
-    'const url = new URL("app.html?' + params + '", location.href);' +
+    'const url = new URL("../index.html?' + params + '", location.href);' +
     'for (const [key, value] of new URLSearchParams(location.search)) url.searchParams.set(key, value);' +
     'url.hash = location.hash; location.replace(url.href);' +
-    '</script><noscript><a href="app.html?' + params.replaceAll('&', '&amp;') + '">Open</a></noscript>\n';
+    '</script><noscript><a href="../index.html?' + params.replaceAll('&', '&amp;') + '">Open</a></noscript>\n';
 }
 
-function copyEditor(source, destination, version, ui) {
+function copyEditor(source, destination) {
   // Copy the entire static webapp, not just the assets requested at startup.
   // Servlet configuration is not part of the static editor.
   fs.cpSync(source, destination, {
@@ -48,11 +48,6 @@ function copyEditor(source, destination, version, ui) {
   // The upstream production service worker precaches assets absent from the
   // public repository. Keep the mirror's existing non-caching worker.
   fs.writeFileSync(path.join(destination, 'service-worker.js'), worker);
-  if (ui) {
-    fs.renameSync(path.join(destination, 'index.html'), path.join(destination, 'app.html'));
-    fs.writeFileSync(path.join(destination, 'index.html'), redirect(ui));
-    fs.writeFileSync(path.join(destination, 'VERSION'), 'v' + version + '\n');
-  }
   const english = path.join(destination, 'resources', 'dia_en.txt');
   if (!fs.existsSync(english)) {
     fs.copyFileSync(path.join(destination, 'resources', 'dia.txt'), english);
@@ -60,19 +55,23 @@ function copyEditor(source, destination, version, ui) {
 }
 
 function verify(destination) {
-  const required = ['index.html', 'app.html', 'js/PreConfig.js', 'js/PostConfig.js',
+  const required = ['index.html', 'js/PreConfig.js', 'js/PostConfig.js',
     'js/app.min.js', 'js/bootstrap.js', 'js/main.js', 'js/stencils.min.js',
     'js/extensions.min.js', 'styles/grapheditor.css', 'service-worker.js',
     'shortcuts.svg', 'resources/dia_en.txt', 'plugins/text.js',
-    'images/github-logo.svg', 'images/github-logo-white.svg', 'VERSION'];
-  for (const theme of Object.keys(themes)) {
-    for (const file of required) {
-      const filename = path.join(destination, theme, file);
-      if (!fs.statSync(filename).isFile()) throw new Error('Missing ' + filename);
-    }
-  }
-  for (const file of ['host/index.html', 'index.html', 'VERSION.txt', 'LICENSE']) {
+    'images/github-logo.svg', 'images/github-logo-white.svg',
+    'host/index.html', 'VERSION.txt', 'LICENSE'];
+  for (const file of required) {
     if (!fs.statSync(path.join(destination, file)).isFile()) throw new Error('Missing ' + file);
+  }
+  for (const theme of Object.keys(themes)) {
+    const dir = path.join(destination, theme);
+    const expected = ['VERSION', 'app.html', 'index.html'];
+    const entries = fs.readdirSync(dir).sort();
+    if (JSON.stringify(entries) !== JSON.stringify(expected) ||
+        entries.some((file) => !fs.statSync(path.join(dir, file)).isFile())) {
+      throw new Error('Theme must contain only entry points and VERSION: ' + dir);
+    }
   }
 }
 
@@ -81,28 +80,28 @@ function build(checkout, destination, tag, commit) {
   if (tag !== 'v' + version) throw new Error('Release tag and upstream VERSION disagree: ' + tag + ' / ' + version);
   const source = path.join(checkout, 'src', 'main', 'webapp');
   fs.rmSync(destination, { recursive: true, force: true });
-  // Keep the historical root editor as well as the two independent theme URLs.
-  copyEditor(source, destination, version);
+  // One canonical editor. Theme URLs navigate in the same iframe to the
+  // root editor so all relative and dynamically loaded assets stay intact.
+  copyEditor(source, destination);
   for (const [theme, ui] of Object.entries(themes)) {
-    copyEditor(source, path.join(destination, theme), version, ui);
+    const dir = path.join(destination, theme);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'app.html'), redirect(ui));
+    fs.writeFileSync(path.join(dir, 'index.html'), redirect(ui, true));
+    fs.writeFileSync(path.join(dir, 'VERSION'), 'v' + version + '\n');
   }
   fs.cpSync(path.join(root, 'host'), path.join(destination, 'host'), { recursive: true });
   fs.copyFileSync(path.join(checkout, 'LICENSE'), path.join(destination, 'LICENSE'));
   fs.writeFileSync(path.join(destination, '.nojekyll'), '');
-  const counts = (theme) => {
-    const dir = path.join(destination, theme);
-    const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).length;
-    const languages = fs.readdirSync(path.join(dir, 'resources')).filter((name) => /^dia_.*\.txt$/.test(name)).length;
-    const plugins = fs.readdirSync(path.join(dir, 'plugins')).filter((name) => name.endsWith('.js')).length;
-    return { files, languages, plugins };
-  };
-  const light = counts('light');
-  const dark = counts('dark');
+  const files = fs.readdirSync(destination, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile());
+  const bytes = files.reduce((sum, entry) => sum + fs.statSync(path.join(entry.parentPath, entry.name)).size, 0);
+  const languages = fs.readdirSync(path.join(destination, 'resources')).filter((name) => /^dia_.*\.txt$/.test(name)).length;
+  const plugins = fs.readdirSync(path.join(destination, 'plugins')).filter((name) => name.endsWith('.js')).length;
   fs.writeFileSync(path.join(destination, 'VERSION.txt'), [
     'Draw.io Embed Mirror', 'Version: ' + version, 'Synced: ' + new Date().toUTCString(),
-    'Light files: ' + light.files, 'Dark files: ' + dark.files,
-    'Light languages: ' + light.languages, 'Dark languages: ' + dark.languages,
-    'Light plugins: ' + light.plugins, 'Dark plugins: ' + dark.plugins,
+    'Layout: shared editor', 'Files (excluding VERSION.txt): ' + files.length,
+    'Bytes (excluding VERSION.txt): ' + bytes, 'Languages: ' + languages, 'Plugins: ' + plugins,
     'Upstream: ' + upstream, 'Ref: ' + tag, 'Commit: ' + commit, ''
   ].join('\n'));
   verify(destination);
@@ -123,5 +122,5 @@ function main() {
   }
 }
 
-module.exports = { build, verify };
+module.exports = { build, verify, redirect };
 if (require.main === module) main();
