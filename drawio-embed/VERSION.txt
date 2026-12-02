@@ -1,12 +1,11 @@
 Draw.io Embed Mirror
 Version: 32.7.10
-Synced: Wed, 02 Dec 2026 12:15:30 GMT
-Light files: 3299
-Dark files: 3299
-Light languages: 59
-Dark languages: 59
-Light plugins: 12
-Dark plugins: 12
+Synced: Wed, 02 Dec 2026 12:30:11 GMT
+Layout: shared editor
+Files (excluding VERSION.txt): 3306
+Bytes (excluding VERSION.txt): 131830902
+Languages: 59
+Plugins: 12
 Upstream: https://github.com/jgraph/drawio.git
 Ref: v32.7.10
 Commit: 7afea0175e310a1d0ac2dad8ccc3b4ada0b01b38
