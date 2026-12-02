@@ -11,13 +11,13 @@
  *
  * - dev=1: For developers only
  * - test=1: For developers only
- * - export=URL for export: For developers only
  * - ignoremime=1: For developers only (see DriveClient.js). Use Cmd-S to override mime.
  * - createindex=1: For developers only (see etc/build/README)
  * - filesupport=0: For developers only (see Editor.js in core)
  * - savesidebar=1: For developers only (see Sidebar.js)
  * - pages=1: For developers only (see Pages.js)
  * - lic=email: For developers only (see LicenseServlet.java)
+ * - htmlInCanvas=0|1: Image exports use no HTML-in-Canvas (0) or use it for testing (1), experimental (see Editor.experimentalHtmlInCanvasExport)
  * --
  * - networkshapes=1: For testing network shapes (temporary)
  */
@@ -51,7 +51,7 @@ if (window.location.hash != null && window.location.hash.substring(0, 2) == '#P'
         if (urlParams.hash != null)
         {
             window.location.hash = urlParams.hash;
-            delete urlparams.hash;
+            delete urlParams.hash;
         }
 
         for (var key in params)
@@ -99,6 +99,32 @@ if (urlParams['dev'] != '1')
                 window.location.href = href;
             }
         }
+    })();
+}
+
+// Opens Microsoft 365 files from viewer links in the app. Links from before
+// 31.5.3 use the viewer, whose Azure app has no /ms365 redirect URI, so the
+// sign-in fails with AADSTS50011 [jgraph/drawio#5663]. The target host is
+// fixed and frames are not redirected because the app only allows framing
+// by itself and Microsoft hosts.
+var mxM365Redirect = urlParams['dev'] != '1' &&
+    window.location.hostname == 'viewer.diagrams.net' &&
+    window.location.hash.substring(0, 2) == '#M' &&
+    window.top === window;
+
+if (mxM365Redirect)
+{
+    (function()
+    {
+        var search = window.location.search;
+
+        // The viewer host forces lightbox mode
+        if (!/[?&]lightbox=1(&|$)/.test(search))
+        {
+            search = ((search.length > 1) ? search + '&' : '?') + 'lightbox=1';
+        }
+
+        window.location.replace('https://app.diagrams.net/' + search + window.location.hash);
     })();
 }
 
@@ -219,7 +245,7 @@ function mxinclude(src)
         mxmeta(null, 'default-src \'self\'; script-src \'self\' \'sha256-6g514VrT/cZFZltSaKxIVNFF46+MFaTSDTPB8WfYK+c=\' ' +
             (urlParams['dev'] != '1' ? '' : ' \'unsafe-eval\'') + '; ' +
             'connect-src \'self\' https://*.draw.io https://*.diagrams.net https://fonts.googleapis.com https://fonts.gstatic.com; ' +
-            'img-src * data:; media-src *; font-src * data:; frame-src \'none\'; style-src \'self\' \'unsafe-inline\' ' +
+            'img-src * data:; media-src *; font-src * data:; frame-src \'self\'; style-src \'self\' \'unsafe-inline\' ' +
             'https://fonts.googleapis.com; base-uri \'none\';child-src \'self\';object-src \'none\';', 'Content-Security-Policy');
     }
 })();
@@ -235,6 +261,117 @@ catch (e)
 {
     // ignored
 }
+
+// Release channel: ?channel=stable pins this browser to the stable channel
+// before any login (enterprise onboarding link), ?channel=beta clears the
+// pin (the next daily login check of a listed domain switches it back).
+// Stored here so the service worker registration in App.main sees it on
+// this same load.
+if (isLocalStorage && urlParams['channel'] != null)
+{
+    try
+    {
+        if (urlParams['channel'] == 'stable')
+        {
+            localStorage.setItem('.drawio-channel', 'stable');
+        }
+        else if (urlParams['channel'] == 'beta')
+        {
+            localStorage.removeItem('.drawio-channel');
+        }
+
+        localStorage.removeItem('.drawio-channel-ts');
+    }
+    catch (e)
+    {
+        // ignored
+    }
+}
+
+// Preloads the stylesheet of the theme Fusion if the URL or the stored theme
+// starts a session of it, so that it loads next to app.min.js instead of
+// after it ran. The scripts of the theme (js/fusion.min.js) are not
+// preloaded: SimpleUi.getScriptsUrl requests them with the version of
+// app.min.js (?v=EditorUi.VERSION), which is not known here, and a preload
+// of another URL would download them twice; the service workers of the
+// editor precache them (workbox-config.js, workbox-config-app-diagrams-net.js).
+// The URL and conditions are those of SimpleUi.loadCss and
+// Editor.modernTheme in FusionTheme.js and of uiTheme in Init.js (a stored
+// theme does not apply in embeds, the lightbox and Teams; chromeless views
+// and browsers without light-dark get no session of the theme). A stored
+// Fusion applies only with test=1 or where Editor.fusionThemeOffered is true,
+// the web app on the hosts of Editor.fusionThemeHosts (app.diagrams.net and
+// preprod.diagrams.net) outside embeds, Teams and chromeless views; the list
+// of hosts here (fusionHosts) must equal Editor.fusionThemeHosts in
+// FusionTheme.js. Init.js runs after this and changes the URL parameters
+// before uiTheme reads them: embedInline=1 sets ui=sketch and embed=1,
+// extAuth=1 (Teams) chooses sketch and the viewer domain sets lightbox=1, so
+// these are checked here as well. Builds without the theme preload nothing:
+// fusionBuild is Editor.fusionThemeBuild of FusionTheme.js, which the public
+// repository sets to none in both files (github-deploy.xml).
+(function()
+{
+    try
+    {
+        var ui = (urlParams['embedInline'] == '1' || urlParams['extAuth'] == '1') ?
+            'sketch' : urlParams['ui'];
+        var lightbox = urlParams['lightbox'] == '1' ||
+            window.location.hostname == 'viewer.diagrams.net';
+        var fusionHosts = ['app.diagrams.net', 'preprod.diagrams.net'];
+        var fusionBuild = 'none';
+
+        if (ui == null && (urlParams['test'] == '1' ||
+            fusionHosts.indexOf(window.location.hostname) >= 0) &&
+            isLocalStorage && urlParams['embed'] != '1' && !lightbox)
+        {
+            var value = localStorage.getItem('.drawio-config');
+
+            if (value != null)
+            {
+                ui = JSON.parse(value).ui;
+            }
+        }
+
+        if (fusionBuild != 'none' && (ui == 'fusion' || ui == 'modern' || (ui == 'simple' &&
+            urlParams['simple'] == 'new')) && !lightbox &&
+            urlParams['chrome'] != '0' && window.CSS != null &&
+            CSS.supports('color', 'light-dark(white, black)'))
+        {
+            var dev = urlParams['dev'] == '1';
+            var links = document.getElementsByTagName('link');
+            var head = document.getElementsByTagName('head')[0];
+            var css = 'styles/' + ((dev) ? 'fusion.css' : 'fusion.min.css');
+
+            for (var i = 0; i < links.length; i++)
+            {
+                var href = links[i].getAttribute('href');
+
+                if (links[i].getAttribute('rel') == 'stylesheet' && href != null &&
+                    /(^|\/)grapheditor\.css([?#]|$)/.test(href))
+                {
+                    css = href.replace(/grapheditor\.css(?=[?#]|$)/,
+                        (dev) ? 'fusion.css' : 'fusion.min.css');
+                    break;
+                }
+            }
+
+            var preload = function(url, type)
+            {
+                var link = document.createElement('link');
+                link.setAttribute('rel', 'preload');
+                link.setAttribute('as', type);
+                link.setAttribute('href', url);
+                head.appendChild(link);
+            };
+
+            preload(css, 'style');
+        }
+    }
+    catch (e)
+    {
+        // ignore
+    }
+})();
 
 var mxScriptsLoaded = false, mxWinLoaded = false;
 
@@ -282,11 +419,18 @@ if (urlParams['dev'] == '1')
     {
         mxscript('js/desktop/DesktopLibrary.js');
         mxscript('js/desktop/ElectronApp.js');
+
+        // ELK, Mermaid and PlantUML are loaded by Devel.js above. Do not
+        // load js/elk/drawio-elk.min.js again here: re-running its footer
+        // (var ElkLayout = ELK.ElkLayout) replaces the class after the
+        // ElkLayout.js editor statics have attached, breaking Arrange >
+        // Layout with "ElkLayout.runWithDialog is not a function".
     }
-    
+
     mxscript(drawDevUrl + 'js/PostConfig.js');
 }
-else
+// Skips the app while the page is redirected
+else if (!mxM365Redirect)
 {
     (function()
     {
@@ -316,7 +460,22 @@ else
                                 {
                                     mxscript('js/shapes-14-6-5.min.js', function()
                                     {
-                                        mxscript('js/PostConfig.js');
+                                        // ELK and Mermaid ship inside extensions.min.js
+                                        // above (elk bundle, then the ElkLayout editor
+                                        // statics, then mermaid). Loading
+                                        // js/elk/drawio-elk.min.js again would re-run its
+                                        // footer (var ElkLayout = ELK.ElkLayout) and swap
+                                        // in a bare class without the statics, breaking
+                                        // Arrange > Layout with "ElkLayout.runWithDialog
+                                        // is not a function" [jgraph/drawio-desktop#2471].
+                                        // Only PlantUML is not in extensions.min.js; it
+                                        // is preloaded here and EditorUi.loadPlantUml
+                                        // skips its own load once mxPlantUmlToDrawio is
+                                        // defined.
+                                        mxscript('js/plantuml/drawio-plantuml.min.js', function()
+                                        {
+                                            mxscript('js/PostConfig.js');
+                                        });
                                     });
                                 });
                             });
