@@ -2,6 +2,17 @@ name: Sync Draw.io Embed with Host
 
 on:
   workflow_dispatch:
+    inputs:
+      drawio_ref:
+        description: Stable upstream release tag (blank uses latest release)
+        required: false
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/sync-drawio-with-host.yml'
+      - 'scripts/**'
+      - 'host/**'
 
 permissions:
   contents: write
@@ -9,7 +20,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: drawio-embed-sync
+  group: drawio-embed-sync-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -18,76 +29,51 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: '22'
 
-      - name: Install Puppeteer
-        run: npm install --no-save puppeteer
-
-      - name: Mirror embed app
+      - name: Resolve upstream release
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_REF: ${{ inputs.drawio_ref }}
         run: |
-          bash .github/scripts/mirror_themes.sh "$GITHUB_WORKSPACE"
-          python3 .github/scripts/fetch_assets.py
-
-          LIGHT_VERSION="$(cat drawio-embed/light/VERSION)"
-          DARK_VERSION="$(cat drawio-embed/dark/VERSION)"
-
-          if [ "$LIGHT_VERSION" != "$DARK_VERSION" ]; then
-            echo "Draw.io version mismatch: light=$LIGHT_VERSION dark=$DARK_VERSION"
-            exit 1
+          TAG="$REQUESTED_REF"
+          if [ -z "$TAG" ]; then
+            TAG="$(gh api repos/jgraph/drawio/releases/latest --jq .tag_name)"
           fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "DRAWIO_REF=$TAG" >> "$GITHUB_ENV"
+          echo "DRAWIO_VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
-          DRAWIO_VERSION="${LIGHT_VERSION#v}"
-          echo "DRAWIO_VERSION=$DRAWIO_VERSION" >> "$GITHUB_ENV"
-          echo "Detected Draw.io v$DRAWIO_VERSION"
+      - name: Build static editor from upstream
+        run: node scripts/build-from-upstream.cjs "$DRAWIO_REF"
 
-          cat > drawio-embed/VERSION.txt << EOF
-          Draw.io Embed Mirror
-          Version: ${DRAWIO_VERSION}
-          Synced: $(date -u)
-          Light files: $(find drawio-embed/light -type f 2>/dev/null | wc -l)
-          Dark files: $(find drawio-embed/dark -type f 2>/dev/null | wc -l)
-          Light languages: $(ls -1 drawio-embed/light/resources/dia_*.txt 2>/dev/null | wc -l)
-          Dark languages: $(ls -1 drawio-embed/dark/resources/dia_*.txt 2>/dev/null | wc -l)
-          Light plugins: $(ls -1 drawio-embed/light/plugins/*.js 2>/dev/null | wc -l)
-          Dark plugins: $(ls -1 drawio-embed/dark/plugins/*.js 2>/dev/null | wc -l)
-          EOF
-
-      - name: Verify
+      - name: Install browser test dependencies
         run: |
-          for theme in light dark; do
-            for file in \
-              "drawio-embed/$theme/index.html" \
-              "drawio-embed/$theme/app.html" \
-              "drawio-embed/$theme/js/PreConfig.js" \
-              "drawio-embed/$theme/service-worker.js" \
-              "drawio-embed/$theme/shortcuts.svg" \
-              "drawio-embed/$theme/resources/dia_en.txt" \
-              "drawio-embed/$theme/plugins/text.js" \
-              "drawio-embed/$theme/images/github-logo.svg" \
-              "drawio-embed/$theme/images/github-logo-white.svg" \
-              "drawio-embed/$theme/VERSION"; do
-              test -f "$file" || (echo "MISSING: $file" && exit 1)
-            done
-            count=$(find "drawio-embed/$theme/resources" -name 'dia_*.txt' 2>/dev/null | wc -l)
-            test "$count" -ge 1 || (echo "MISSING: $theme dia_*.txt files (found $count)" && exit 1)
-            echo "✓ $theme theme ready ($(find drawio-embed/$theme -type f | wc -l) files, $count languages, $(find drawio-embed/$theme/plugins -name '*.js' 2>/dev/null | wc -l) plugins)"
-          done
-          test -f "drawio-embed/host/index.html" || (echo "MISSING: host/index.html" && exit 1)
-          echo "✓ host ready"
+          python3 -m pip install playwright==1.58.2
+          python3 -m playwright install --with-deps chromium
+
+      - name: Test TeXlyre iframe compatibility
+        run: python3 scripts/smoke-test.py
+
+      - name: Sync generated folders
+        run: |
+          rm -rf drawio-embed
+          mv dist/drawio-embed drawio-embed
 
       - name: Commit
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add drawio-embed/
           git diff --staged --quiet || git commit -m "Update Draw.io embed v${DRAWIO_VERSION}"
-          git push || true
+          git push
 
       - name: Create release zip
         run: |
@@ -99,35 +85,41 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: drawio-embed
+          include-hidden-files: true
           path: |
             drawio-embed
             ${{ env.ZIP_PATH }}
 
       - name: Configure Pages
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
         with:
           path: drawio-embed
 
       - name: Deploy Pages
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         id: deployment
         uses: actions/deploy-pages@v4
 
       - name: Publish GitHub release for new Draw.io version
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${DRAWIO_VERSION}"
-
-          if gh release view "$TAG" \
-              --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."
           else
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              test "$(git rev-list -n1 "$TAG")" = "$(git rev-parse HEAD)"
+            fi
             gh release create "$TAG" "$ZIP_PATH" \
               --repo "$GITHUB_REPOSITORY" \
-              --target main \
+              --target "$(git rev-parse HEAD)" \
               --title "Draw.io $TAG" \
-              --notes "Static Draw.io embed asset for TeXlyre. Mirrored from embed.diagrams.net version ${DRAWIO_VERSION}."
+              --notes "Static Draw.io embed asset for TeXlyre. Built from jgraph/drawio $TAG."
           fi
