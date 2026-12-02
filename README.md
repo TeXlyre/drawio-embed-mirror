@@ -8,11 +8,11 @@ The official editor is sourced from [jgraph/drawio](https://github.com/jgraph/dr
 
 Use Actions → Sync Draw.io Embed with Host → Run workflow. Leave the release tag blank for the latest upstream release, or supply an explicit tag (e.g. `v32.7.10`). On main the workflow commits the generated directory, publishes Pages, and creates the versioned GitHub release if it does not already exist. Other branches and PRs build and test without publishing or modifying the checked-in assets.
 
-Local build (Node 22 and Git):
+Local build (Node 22, Git and Python 3.12):
 
 ```sh
 node scripts/build-from-upstream.cjs v32.7.10
-python3 -m pip install playwright==1.58.2
+python3 -m pip install -r scripts/requirements-test.txt
 python3 -m playwright install chromium
 python3 scripts/smoke-test.py
 ```

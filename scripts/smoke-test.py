@@ -20,7 +20,7 @@ XML = """<mxfile><diagram name="Page-1" id="page-1"><mxGraphModel grid="1"
  </mxCell></root></mxGraphModel></diagram></mxfile>"""
 
 def check(browser, origin, theme, ui, lang, version):
-    context = browser.new_context()
+    context = browser.new_context(service_workers="block")
     # The bundled editor must work without the public CDN or any external network.
     context.route("**/*", lambda route: route.continue_()
                   if route.request.url.startswith(origin + "/") else route.abort())
@@ -63,7 +63,7 @@ def check(browser, origin, theme, ui, lang, version):
         for format in ("xml", "svg", "png"):
             page.evaluate("() => window.events = []")
             page.evaluate("format => send({action:'export', format})", format)
-            result = event("export")
+            result = event("export", format=format)
             if format == "xml":
                 assert result.get("xml"), "XML save did not return XML"
             else:
@@ -71,7 +71,9 @@ def check(browser, origin, theme, ui, lang, version):
         page.evaluate("() => send({action:'status', modified:false})")
         # Use the same merge action as the Yjs adapter.
         page.evaluate("xml => send({action:'merge', xml})", XML)
-        print(theme + ": init, load, XML/SVG/PNG export, same-origin cursor selectors passed")
+        merged = event("merge")
+        assert not merged.get("error"), merged.get("error")
+        print(theme + ": init, load, XML/SVG/PNG export, merge and same-origin cursor selectors passed")
     finally:
         context.close()
 

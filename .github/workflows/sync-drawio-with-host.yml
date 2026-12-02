@@ -53,9 +53,15 @@ jobs:
       - name: Build static editor from upstream
         run: node scripts/build-from-upstream.cjs "$DRAWIO_REF"
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install browser test dependencies
         run: |
-          python3 -m pip install playwright==1.58.2
+          python3 -m pip install -r scripts/requirements-test.txt
+          python3 -m pip check
           python3 -m playwright install --with-deps chromium
 
       - name: Test TeXlyre iframe compatibility
